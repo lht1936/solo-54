@@ -1,0 +1,106 @@
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from typing import List, Optional
+
+from parser.video_parser import VideoParser, VideoInfo
+import os
+
+router = APIRouter()
+
+DOWNLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "downloads")
+parser = VideoParser(download_dir=DOWNLOAD_DIR)
+
+
+class ParseRequest(BaseModel):
+    url: str
+
+
+class DownloadRequest(BaseModel):
+    url: str
+    title: str
+    format_id: Optional[str] = None
+    audio_only: bool = False
+
+
+class BatchItem(BaseModel):
+    url: str
+    title: str = "未命名"
+    format_id: Optional[str] = None
+    audio_only: bool = False
+
+
+class BatchDownloadRequest(BaseModel):
+    items: List[BatchItem]
+
+
+@router.post("/parse")
+async def parse_video(request: ParseRequest):
+    try:
+        info: VideoInfo = parser.extract_video_info(request.url)
+        return {"success": True, "data": info.to_dict()}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"解析失败: {str(e)}")
+
+
+@router.post("/download")
+async def download_video(request: DownloadRequest):
+    try:
+        task = await parser.download_video_async(
+            url=request.url,
+            title=request.title,
+            format_id=request.format_id,
+            audio_only=request.audio_only,
+        )
+        if task.status == "error":
+            raise HTTPException(status_code=500, detail=task.error)
+
+        filename = os.path.basename(task.file_path)
+        task.download_url = f"/downloads/{filename}"
+        return {"success": True, "data": task.to_dict()}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"下载失败: {str(e)}")
+
+
+@router.post("/batch-download")
+async def batch_download(request: BatchDownloadRequest):
+    try:
+        items = [item.model_dump() for item in request.items]
+        tasks = parser.batch_download(items)
+
+        results = []
+        for task in tasks:
+            filename = os.path.basename(task.file_path) if task.file_path else ""
+            task.download_url = f"/downloads/{filename}" if filename else ""
+            results.append(task.to_dict())
+
+        return {"success": True, "data": results}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"批量下载失败: {str(e)}")
+
+
+@router.get("/task/{task_id}")
+async def get_task_status(task_id: str):
+    task = parser.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return {"success": True, "data": task.to_dict()}
+
+
+@router.get("/platforms")
+async def get_supported_platforms():
+    platforms = {
+        "douyin": "抖音",
+        "bilibili": "B站",
+        "youtube": "YouTube",
+        "xigua": "西瓜视频",
+        "weibo": "微博",
+        "kuaishou": "快手",
+        "xiaohongshu": "小红书",
+        "zhihu": "知乎",
+        "instagram": "Instagram",
+        "twitter": "Twitter/X",
+        "facebook": "Facebook",
+    }
+    return {"success": True, "data": platforms}
