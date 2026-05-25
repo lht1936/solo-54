@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import re
 import uuid
@@ -7,31 +8,33 @@ from typing import List, Optional
 
 import yt_dlp
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class VideoFormat:
     format_id: str
-    format_note: str
-    ext: str
-    resolution: str
-    fps: Optional[int]
-    filesize: Optional[int]
-    vcodec: Optional[str]
-    acodec: Optional[str]
+    format_note: Optional[str] = None
+    ext: Optional[str] = None
+    resolution: Optional[str] = None
+    fps: Optional[int] = None
+    filesize: Optional[int] = None
+    vcodec: Optional[str] = None
+    acodec: Optional[str] = None
     is_video_only: bool = False
     is_audio_only: bool = False
 
     def to_dict(self):
         return {
             "format_id": self.format_id,
-            "format_note": self.format_note,
-            "ext": self.ext,
-            "resolution": self.resolution,
+            "format_note": self.format_note or "",
+            "ext": self.ext or "",
+            "resolution": self.resolution or "",
             "fps": self.fps,
             "filesize": self.filesize,
             "filesize_mb": round(self.filesize / (1024 * 1024), 2) if self.filesize else None,
-            "vcodec": self.vcodec,
-            "acodec": self.acodec,
+            "vcodec": self.vcodec or "",
+            "acodec": self.acodec or "",
             "is_video_only": self.is_video_only,
             "is_audio_only": self.is_audio_only,
         }
@@ -54,13 +57,13 @@ class VideoInfo:
 
     def to_dict(self):
         return {
-            "title": self.title,
-            "description": self.description,
-            "thumbnail": self.thumbnail,
+            "title": self.title or "未知标题",
+            "description": self.description or "",
+            "thumbnail": self.thumbnail or "",
             "duration": self.duration,
             "duration_str": f"{self.duration // 60}:{self.duration % 60:02d}",
-            "uploader": self.uploader,
-            "webpage_url": self.webpage_url,
+            "uploader": self.uploader or "",
+            "webpage_url": self.webpage_url or "",
             "platform": self.platform,
             "formats": [f.to_dict() for f in self.formats],
             "audio_formats": [f.to_dict() for f in self.audio_formats],
@@ -118,29 +121,38 @@ class VideoParser:
                     return platform
         return "unknown"
 
-    def _build_ydl_opts(self, download: bool = False, outtmpl: str = None) -> dict:
+    def _build_ydl_opts(self, download: bool = False, outtmpl: str = None, platform: str = "") -> dict:
         opts = {
-            "quiet": True,
-            "no_warnings": True,
+            "quiet": False,
+            "no_warnings": False,
             "ignoreerrors": False,
             "skip_download": not download,
-            "format": "best",
             "outtmpl": outtmpl or os.path.join(self.download_dir, "%(title)s.%(ext)s"),
             "http_headers": {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://www.google.com/",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Referer": "https://www.bilibili.com/" if platform == "bilibili" else "https://www.google.com/",
             },
         }
+        if download:
+            opts["format"] = "best"
         return opts
 
     def extract_video_info(self, url: str) -> VideoInfo:
-        ydl_opts = self._build_ydl_opts(download=False)
         platform = self.detect_platform(url)
+        logger.info(f"解析视频: {url}, 平台: {platform}")
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if "entries" in info:
-                info = info["entries"][0]
+        ydl_opts = self._build_ydl_opts(download=False, platform=platform)
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                logger.info("开始提取视频信息...")
+                info = ydl.extract_info(url, download=False)
+                if "entries" in info:
+                    info = info["entries"][0]
+                logger.info(f"提取成功: {info.get('title', '未知')}")
+        except Exception as e:
+            logger.error(f"yt-dlp 提取失败: {e}")
+            raise
 
         formats = []
         audio_formats = []
@@ -158,9 +170,9 @@ class VideoParser:
 
             video_format = VideoFormat(
                 format_id=fmt.get("format_id", ""),
-                format_note=fmt.get("format_note", ""),
-                ext=fmt.get("ext", ""),
-                resolution=fmt.get("resolution", ""),
+                format_note=fmt.get("format_note"),
+                ext=fmt.get("ext"),
+                resolution=fmt.get("resolution"),
                 fps=fmt.get("fps"),
                 filesize=fmt.get("filesize") or fmt.get("filesize_approx"),
                 vcodec=vcodec,
@@ -175,6 +187,8 @@ class VideoParser:
                 audio_formats.append(video_format)
             elif is_video_only or (vcodec and vcodec != "none"):
                 video_formats.append(video_format)
+
+        logger.info(f"找到 {len(formats)} 个格式, 视频: {len(video_formats)}, 音频: {len(audio_formats)}")
 
         audio_formats.sort(key=lambda x: x.filesize or 0, reverse=True)
         video_formats.sort(
@@ -203,6 +217,10 @@ class VideoParser:
             best_video=best_video,
             best_audio=best_audio,
         )
+
+    async def extract_video_info_async(self, url: str) -> VideoInfo:
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.extract_video_info, url)
 
     def download_video(
         self,
